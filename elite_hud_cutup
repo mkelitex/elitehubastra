@@ -113,7 +113,7 @@ local NEW_PB_SOUND = 'new_pb.wav'
 -- The drift edition: drift mode always on with sounds, shift light / shift text / drag timer / drag strip
 -- start off, and its saved settings are kept apart from elite_hud's.
 local HUD_EDITION = 'cutup'
-local HUD_BUILD = 'A1.0'   -- shown in the J window title, to see which version the server delivered
+local HUD_BUILD = 'A1.1'   -- shown in the J window title, to see which version the server delivered
 
 -- LEADERBOARD: address of elite_lb.py (leaderboard/ folder of the repo) running on the server box.
 -- Empty = no leaderboard. Better: set it per server in csp_extra_options.ini (that value wins):
@@ -196,6 +196,31 @@ do
     v.panel = rgbm(0.036,0.056,0.087,0.96)
     v.panelHead = rgbm(0.085,0.12,0.17,0.98)
   end
+end
+-- Each cockpit uses a 680 x 300 canvas. Offsets are relative to its bottom-centre anchor.
+-- Modules remain independent, including gear (on the tach), pressure and the shift cue.
+do
+  local function box(x,y,w,h)
+    return {x=(620+x)/1920,y=(755+y)/1080,w=w,h=h,s=1,dx=x-340}
+  end
+  local function cockpit(id,name,ink,aux,bg,rpm,boost,speed,shift)
+    local t = {}
+    for key,value in pairs(THEMES[1]) do t[key]=value end
+    t.id,t.name,t.style,t.accent,t.aux = id,name,id,ink,aux
+    t.panel,t.plate,t.panelHead,t.draft = bg,bg,rgbm(ink.r,ink.g,ink.b,0.14),aux
+    t.cluster = {rpm=rpm,boost=boost,speed=speed,shift=shift}
+    THEMES[#THEMES+1]=t
+  end
+  cockpit('orbit','Orbit',rgbm(0.32,0.83,1,1),rgbm(1,0.62,0.25,1),rgbm(0.025,0.068,0.12,0.94),
+    box(0,15,270,270),box(446,48,214,214),box(271,133,174,107),box(312,54,90,70))
+  cockpit('apex','Apex',rgbm(0.85,1,0.17,1),rgbm(1,0.43,0.13,1),rgbm(0.044,0.055,0.065,0.96),
+    box(10,14,660,125),box(10,147,245,112),box(263,147,270,112),box(541,147,129,112))
+  cockpit('pulse','Pulse',rgbm(1,0.32,0.63,1),rgbm(0.37,0.96,0.97,1),rgbm(0.084,0.036,0.14,0.94),
+    box(50,4,168,292),box(462,4,168,292),box(236,118,208,136),box(285,40,110,66))
+  cockpit('arcade','Arcade',rgbm(1,0.67,0.16,1),rgbm(0.56,1,0.5,1),rgbm(0.072,0.052,0.029,0.96),
+    box(24,24,632,84),box(24,114,194,148),box(224,114,326,148),box(556,114,100,148))
+  cockpit('wing','Slipstream',rgbm(0.75,0.62,1,1),rgbm(0.38,0.92,1,1),rgbm(0.042,0.046,0.11,0.95),
+    box(0,48,236,210),box(444,48,236,210),box(240,96,200,162),box(285,16,110,72))
 end
 local THEME_BY_ID = {}
 for _, t in ipairs(THEMES) do THEME_BY_ID[t.id] = t end
@@ -293,8 +318,8 @@ for _, m in ipairs(MODULES) do
   defaults['x_' .. m.id]  = m.x
   defaults['y_' .. m.id]  = m.y
   defaults['s_' .. m.id]  = m.s
-  if m.ps then   -- each layout style keeps its own positions for these (-9 = never saved: use that style's defaults)
-    for _, pre in ipairs({ 'lc_', 'lp_' }) do
+  if m.ps or m.id=='boost' then   -- each layout style keeps its own positions for these (-9 = never saved: use that style's defaults)
+    for _, pre in ipairs({ 'lc_', 'lp_', 'orbit_', 'apex_', 'pulse_', 'arcade_', 'wing_' }) do
       defaults[pre .. 'x_' .. m.id], defaults[pre .. 'y_' .. m.id], defaults[pre .. 's_' .. m.id] = -9, -9, -9
     end
   end
@@ -2470,7 +2495,202 @@ end
 -- RPM: arc on a big circle whose centre sits to the right of the module
 local RPM = { cx = 300, cy = 260, R = 280, a0 = math.rad(125), a1 = math.rad(235) }
 
+-- Local drawing helpers keep every shape inside its module's editing bounds.
+function D.cockpit(id,o,k,car,cue,heat)
+  local t=theme()
+  local b=t.cluster[id]
+  local w,h=b.w,b.h
+  local fg,ink,aux,bg,muted=t.text,t.accent,t.aux,t.plate,t.unit
+  local function p(x,y) return vec2(o.x+x*k,o.y+y*k) end
+  local function line(x,y,X,Y,c,r) D.line(p(x,y),p(X,Y),c,r*k) end
+  local function rect(x,y,X,Y,c,r) D.rectF(p(x,y),p(X,Y),c,(r or 0)*k) end
+  local function label(s,x,y,z,c,a) text(tostring(s),z*k,p(x,y),c,a or 0.5) end
+  local function quad(x,y,X,Y,u,v,U,V,c) D.quad(p(x,y),p(X,Y),p(u,v),p(U,V),c) end
+  local function disc(x,y,r,c) D.circleF(p(x,y),r*k,c,64) end
+  local function rim(x,y,r,c,d) D.circle(p(x,y),r*k,c,80,d*k) end
+  local function frame(r)
+    rect(1,1,w-1,h-1,bg,r)
+    ui.drawRect(p(1,1),p(w-1,h-1),A(fade(ink,0.33)),r*k,nil,1.4*k)
+  end
+  local style=t.id
+  if id=='shift' then
+    local x,y=w/2,h/2
+    if style=='orbit' then
+      disc(x,y,32,bg); rim(x,y,29,cue,3)
+      for i=-1,1,2 do line(x,y-11,x+i*14,y+4,cue,6) end
+    elseif style=='apex' then
+      frame(5)
+      for i=0,2 do
+        local a=fade(cue,1-i*0.22)
+        line(27,43+i*18,65,23+i*18,a,9); line(65,23+i*18,102,43+i*18,a,9)
+      end
+    elseif style=='pulse' then
+      for i=1,5 do
+        local d=25-7*math.abs(i-3)
+        rect(i*20-12,y-d,i*20+2,y+d,cue,7)
+      end
+    elseif style=='arcade' then
+      frame(1)
+      for i=0,4 do
+        for j=0,4 do
+          rect(16+i*14,22+j*14,27+i*14,33+j*14,fade(cue,(math.abs(i-2)==j or (i==2 and j>1)) and 1 or 0.15))
+        end
+      end
+      label('SHIFT',50,117,18,fade(muted,0.85))
+    else
+      for i=-1,1,2 do
+        quad(x,6,x+i*51,58,x+i*20,47,x,24,cue)
+        line(x,39,x+i*23,63,fade(cue,0.5),4)
+      end
+    end
+    return
+  end
+  if id=='speed' then
+    local speed=math.floor((S.speedKmh and car.speedKmh or car.speedKmh/MPH_KMH)+0.5)
+    local unit=S.speedKmh and 'KM/H' or 'MPH'
+    local fit=speed>999 and 0.75 or 1
+    if style=='orbit' then
+      label(speed,87,39,74*fit,fg); label(unit,87,93,17,ink)
+      line(6,93,46,93,ink,2); line(128,93,168,93,ink,2)
+    elseif style=='apex' then
+      frame(5); rect(6,8,13,104,ink,2)
+      label(speed,186,56,79*fit,fg,1); label(unit,224,70,18,ink)
+    elseif style=='pulse' then
+      frame(30); label(speed,104,56,86*fit,fg); label(unit,104,112,18,aux)
+      for i=-1,1,2 do line(104+i*40,112,104+i*75,112,ink,3) end
+    elseif style=='arcade' then
+      frame(1)
+      local digits=string.format('%03d',speed)
+      local map={'abcdef','bc','abdeg','abcdg','bcfg','acdfg','acdefg','abc','abcdefg','abcdfg'}
+      local segments={{5,0,40,0},{45,5,45,41},{45,51,45,87},{5,92,40,92},{0,51,0,87},{0,5,0,41},{5,46,40,46}}
+      local scale=math.min(1,3/#digits)
+      for i=1,#digits do
+        local mask=map[tonumber(digits:sub(i,i))+1]
+        local x=25+(i-1)*70*scale
+        for j,v in ipairs(segments) do
+          local lit=mask:find(string.char(96+j),1,true)
+          line(x+v[1]*scale,28+v[2],x+v[3]*scale,28+v[4],lit and ink or fade(ink,0.09),9*scale)
+        end
+      end
+      label(unit,269,75,22,aux)
+    else
+      quad(0,4,200,4,165,129,35,129,bg)
+      for i=-1,1,2 do line(100+i*97,5,100+i*63,128,ink,3); line(100+i*63,128,100,155,aux,3) end
+      label(speed,100,53,71*fit,fg); label(unit,100,106,17,aux)
+    end
+    return
+  end
+
+  local rpm=id=='rpm'
+  local limit=math.max(1,shift.limiter)
+  local maximum=math.ceil((limit+250)/1000)*1000
+  local psi=(car.turboBoost or 0)*14.5038
+  local f=clamp(rpm and car.rpm/maximum or (psi+10)/50,0,1)
+  local main=rpm and ink or aux
+  local value=rpm and tostring(math.floor(car.rpm+0.5)) or string.format('%.1f',psi)
+  local unit=rpm and 'RPM' or 'PSI'
+  local gear=car.gear<0 and 'R' or (car.gear==0 and 'N' or tostring(car.gear))
+  local function tint(u)
+    local red=rpm and u>=0.95*limit/maximum
+    return fade(red and t.red or main,u<=f and 1 or (red and 0.42 or 0.15))
+  end
+  local tx,ty
+  if style=='orbit' then
+    local x=w/2
+    local r=x-12
+    local c=p(x,x)
+    local function at(u,d) return polar(c,(r+d)*k,math.rad(135+270*u)) end
+    disc(x,x,x-3,bg); rim(x,x,x-4,fade(main,0.42),1.5)
+    arc(c,r*k,math.rad(135),math.rad(405),fade(main,0.16),6*k)
+    if f>0 then arc(c,r*k,math.rad(135),math.rad(135+270*f),main,6*k) end
+    local count=rpm and maximum/1000 or 5
+    for i=0,count*4 do
+      local u=i/(count*4)
+      local mark=i%4==0
+      D.line(at(u,-6),at(u,mark and -19 or -11),u>0.95*limit/maximum and rpm and t.red or muted,(mark and 3 or 1)*k)
+      if mark then text(tostring(rpm and i/4 or i/4*10-10):gsub('%.0$',''),15*k,at(u,-32),fg,0.5) end
+    end
+    D.line(at(f,-48),at(f,3),t.red,4*k)
+    label(value,x,x-7,rpm and 32 or 28,fg)
+    label(unit,x,x+19,14,main)
+    if rpm then disc(x,x+76,30,ink); label(gear,x,x+76,36,bg) end
+    local tip=at(f,0); tx,ty=(tip.x-o.x)/k,(tip.y-o.y)/k
+  elseif style=='apex' then
+    frame(5)
+    if rpm then
+      for i=0,47 do
+        local x=14+i*11.7
+        local y=81-63*math.min(i/21,1)
+        line(x,y+19,x+6,y,tint((i+0.5)/48),8)
+      end
+      label(value,385,82,45,fg); label('RPM',482,89,18,muted)
+      rect(582,9,651,116,ink,4); label(gear,616,62,64,bg)
+    else
+      label('BOOST',16,24,15,aux,0); label(value,170,47,44,fg,1); label('PSI',205,53,16,muted)
+      rect(15,82,230,96,fade(main,0.14),2)
+      tx,ty=15+215*f,89
+      rect(15,82,tx,96,main,2); line(58,78,58,100,fg,2)
+    end
+  elseif style=='pulse' then
+    frame(19)
+    for i=0,23 do
+      local y=269-i*10.65
+      local edge=rpm and 147 or 21
+      local dx=(rpm and -1 or 1)*(23+27*(i/23)^2)
+      line(edge,y,edge+dx,y,tint((i+0.5)/24),7)
+    end
+    local x=rpm and 57 or 111
+    label(unit,x,92,16,main); label(value,x,125,#value>4 and 21 or 26,fg)
+    if rpm then
+      disc(x,201,36,fade(ink,0.17)); rim(x,201,34,ink,2); label(gear,x,201,44,fg)
+    else
+      label('BOOST',x,197,16,aux)
+    end
+    tx,ty=rpm and 147 or 21,269-245*f
+  elseif style=='arcade' then
+    frame(1)
+    if rpm then
+      for i=0,31 do
+        local x=15+i*13
+        rect(x,18,x+10,66,tint((i+0.5)/32))
+      end
+      label(value,492,34,29,ink); label(unit,492,62,14,muted)
+      rect(557,8,624,76,ink); label(gear,590,42,46,bg)
+    else
+      label('BOOST',16,25,14,aux,0); label('PSI',178,25,14,muted,1)
+      label(value,97,71,45,fg)
+      for i=0,14 do rect(16+i*11,108,24+i*11,130,tint((i+0.5)/15)) end
+      tx,ty=16+162*f,108
+    end
+  else
+    local function x(u) return rpm and w-u or u end
+    quad(x(4),51,x(232),5,x(183),127,x(37),168,bg)
+    for i=0,20 do
+      local u=i/20
+      local y=59-u*46
+      line(x(13+i*10.2),y,x(19+i*10.2),y+12+u*16,tint((i+0.5)/21),6)
+    end
+    line(x(36),167,x(183),128,main,3)
+    label(value,x(108),99,31,fg); label(unit,x(86),132,14,main)
+    if rpm then
+      quad(4,137,57,152,75,204,22,189,ink)
+      label(gear,39,171,36,bg)
+    end
+    tx,ty=x(13+204*f),59-46*f
+  end
+  -- Heat is emitted from the active end of each pressure gauge.
+  if not rpm and heat.intensity>0 then
+    local power=heat.intensity
+    disc(tx,ty,13*power,fade(aux,0.36))
+    for i=1,12 do
+      local age=(heat.t*(1.5+i*0.08)+i*0.37)%1
+      disc(tx+math.sin(i*18)*age*22,ty-age*38*power,(1-age)*3+0.5,rgbm(1,0.72-0.45*age,0.15,(1-age)*power))
+    end
+  end
+end
+
 function draw.rpm(o, k, car)
+  if theme().cluster then return D.cockpit('rpm',o,k,car) end
   if DK.isPS() then return DK.psRpm(o, k, car) end
   local th = theme()
   local lim = shift.limiter
@@ -2527,7 +2747,7 @@ local function updateBoostFx(car, dt)
   if fx.intensity < 0.005 then fx.intensity = 0 end
 
   -- flames: spawn at the needle tip, rate grows with intensity (module-local units, 1080p scale)
-  if fx.intensity > 0.15 then
+  if fx.intensity > 0.15 and not theme().cluster then
     fx.spawn = fx.spawn + dt * 70 * fx.intensity ^ 1.5
     local a0 = boostAng(psi)
     while fx.spawn >= 1 and #fx.parts < 120 do
@@ -2566,6 +2786,7 @@ function draw.boost(o, k, car)
              o.y + (math.sin(t * 47.3) + 0.6 * math.cos(t * 29.1)) * amp)
   end
   local th = theme()
+  if th.cluster then return D.cockpit('boost',o,k,car,nil,fx) end
   local c = vec2(o.x + BOOST.cx * k, o.y + BOOST.cy * k)
   local R = BOOST.R * k
   local function ang(v) return lerp(BOOST.a0, BOOST.a1, clamp((v - BOOST.lo) / (BOOST.hi - BOOST.lo), 0, 1)) end
@@ -2628,11 +2849,21 @@ end
 function draw.shift(o, k, _, editing)
   if DK.isPS() then return DK.psShift(o, k, editing) end
   local state = shift.state
-  if not editing and (state == 'idle' or shift.blackout > 0) then return end  -- only when it's time to shift
+  if not editing and (state == 'idle' or shift.blackout > 0) then
+    -- Keep the square dash housings in place between shifts.
+    if theme().id=='apex' or theme().id=='arcade' then
+      return D.cockpit('shift',o,k,nil,fade(theme().unit,0.14))
+    end
+    return
+  end
   if state == 'idle' then state = 'blue' end   -- placeholder so it can be placed in edit mode
   local c = vec2(o.x + 45 * k, o.y + 45 * k)
   local names = { blue = 'shift_blue.png', green = 'shift_green.png', red = 'shift_red.png' }
   local alpha = state == 'blue' and lerp(0.35, 1, shift.state == 'idle' and 0.5 or shift.intensity) or 1
+  if theme().cluster then
+    local cue=state=='red' and COL.red or (state=='green' and COL.green or COL.blue)
+    return D.cockpit('shift',o,k,nil,fade(cue,alpha))
+  end
   if tryImage(names[state], o, vec2(o.x + 90 * k, o.y + 90 * k), rgbm(1, 1, 1, alpha)) then return end
 
   local th = theme()
@@ -2649,6 +2880,7 @@ function draw.shift(o, k, _, editing)
 end
 
 function draw.speed(o, k, car)
+  if theme().cluster then return D.cockpit('speed',o,k,car) end
   if DK.isPS() then return DK.psSpeed(o, k, car) end
   local th = theme()
   if not tryImage('speed_plate.png', o, vec2(o.x + 280 * k, o.y + 80 * k)) then
@@ -2722,33 +2954,90 @@ local function pbShake(t, k)
 end
 
 -- Drift score: chain points, multiplier, angle bar, banked / best, pop-ups below
+-- The shared footer, PB animation and event messages stay with the scoring code.
+function D.combo(o,k,live,points,mult,progress,angle)
+  local t=theme()
+  local function p(x,y) return vec2(o.x+x*k,o.y+y*k) end
+  local function bar(x,y,w,h,c,r) D.rectF(p(x,y),p(x+w,y+h),c,(r or 0)*k) end
+  local function line(x,y,X,Y,c,w) D.line(p(x,y),p(X,Y),c,w*k) end
+  local a,b=t.accent,t.aux
+  local n=fmtInt(points)
+  local col=fade(t.text,live and 1 or 0.58)
+  local x,y,mx,my,width=140,47,286,46,194
+  local f=clamp(progress or 0,0,1)
+  local z=angle and clamp(angle/90,0,1)
+  bar(12,1,336,124,t.panel,t.id=='arcade' and 1 or 13)
+  if t.id=='orbit' then
+    D.circle(p(mx,my),32*k,fade(b,0.22),52,5*k)
+    if f>0 then arc(p(mx,my),32*k,-math.pi/2,math.pi*(2*f-0.5),b,5*k) end
+    line(32,22,32,70,a,3)
+  elseif t.id=='apex' then
+    D.quad(p(256,12),p(335,12),p(313,71),p(234,71),fade(a,0.19))
+    mx,my=285,40
+    for i=0,27 do
+      local u=32+i*10.5
+      line(u,80,u+3,72,fade(b,(i+0.5)/28<=f and 1 or 0.16),6)
+    end
+    y=38
+  elseif t.id=='pulse' then
+    x,y,mx,my,width=180,28,180,68,270
+    for i=0,9 do
+      local h=7+math.abs(math.sin(i*1.2))*14
+      for sign=-1,1,2 do
+        local u=180+sign*(49+i*10)
+        bar(u-3,68-h/2,6,h,fade(a,(i+0.5)/10<=f and 1 or 0.18),3)
+      end
+    end
+  elseif t.id=='arcade' then
+    bar(26,12,308,2,a)
+    for i=0,15 do bar(30+i*19,72,16,9,fade(b,(i+0.5)/16<=f and 1 or 0.18)) end
+    x,y,my=135,42,42
+    line(240,24,240,62,a,2)
+  else
+    x,y,mx,my,width=180,32,180,68,255
+    for sign=-1,1,2 do
+      line(180+sign*45,67,180+sign*145,42,fade(b,0.2),5)
+      if f>0 then line(180+sign*45,67,180+sign*(45+100*f),67-25*f,b,5) end
+    end
+  end
+  text(n,math.min(44,width/(#n*0.65))*k,p(x,y),col,0.5)
+  text('×'..mult,24*k,p(mx,my),b,0.5)
+  line(30,92,330,92,fade(a,0.22),4)
+  if z and z>0 then line(30,92,30+300*z,92,a,4) end
+end
+
 function draw.drift(o, k, _, editing)
   local th = theme()
   local cx = o.x + 180 * k
   local chain = editing and drift.chain < 1 and 12430 or drift.chain
   local mult = editing and drift.mult < 2 and 3 or drift.mult
   local live = drift.live or editing
-  D.score(o,k,live)
-  local ptsCol = live and th.text or fade(th.text, 0.45)
-  text(fmtInt(chain), 46 * k, vec2(cx + 2 * k, o.y + 30 * k), rgbm(0, 0, 0, 0.6), 0.5)
-  text(fmtInt(chain), 46 * k, vec2(cx, o.y + 28 * k), ptsCol, 0.5, live and th.glow or nil)
-
-  -- multiplier badge
-  local bw, bh = 70 * k, 26 * k
-  local b1 = vec2(cx - bw * 0.5, o.y + 54 * k)
-  D.rectF(b1, vec2(b1.x + bw, b1.y + bh), mult > 1 and th.accent or th.unit, 13 * k)
-  text('×' .. mult, 20 * k, vec2(cx, b1.y + bh * 0.5), rgbm(0.06, 0.05, 0.03, 1), 0.5)
-  -- thin line under the badge: progress to the next combo level
   local prog = editing and 0.6 or (mult < DK.DRIFT_MAX_MULT and drift.comboProg or 1)
-  if prog > 0.01 then D.rectF(vec2(b1.x, b1.y + bh + 2 * k), vec2(b1.x + bw * clamp(prog, 0, 1), b1.y + bh + 5 * k), COL.run, 1 * k) end
+  local x1, x2 = o.x + 30*k, o.x + 330*k
+  if th.cluster then
+    D.combo(o,k,live,chain,mult,prog,editing and 35 or drift.angle)
+  else
+    D.score(o,k,live)
+    local ptsCol = live and th.text or fade(th.text, 0.45)
+    text(fmtInt(chain), 46 * k, vec2(cx + 2 * k, o.y + 30 * k), rgbm(0, 0, 0, 0.6), 0.5)
+    text(fmtInt(chain), 46 * k, vec2(cx, o.y + 28 * k), ptsCol, 0.5, live and th.glow or nil)
 
-  -- angle bar (fills at 90 degrees)
-  local a = editing and 35 or drift.angle
-  local x1, x2, y = o.x + 30 * k, o.x + 330 * k, o.y + 90 * k
-  D.rectF(vec2(x1, y), vec2(x2, y + 6 * k), rgbm(1, 1, 1, 0.15), 3 * k)
-  local f = clamp(a / 90, 0, 1)
-  if f > 0.005 then D.rectF(vec2(x1, y), vec2(x1 + (x2 - x1) * f, y + 6 * k), th.accent, 3 * k) end
+    -- multiplier badge
+    local bw, bh = 70 * k, 26 * k
+    local b1 = vec2(cx - bw * 0.5, o.y + 54 * k)
+    D.rectF(b1, vec2(b1.x + bw, b1.y + bh), mult > 1 and th.accent or th.unit, 13 * k)
+    text('×' .. mult, 20 * k, vec2(cx, b1.y + bh * 0.5), rgbm(0.06, 0.05, 0.03, 1), 0.5)
+    -- thin line under the badge: progress to the next combo level
+    if prog > 0.01 then D.rectF(vec2(b1.x, b1.y + bh + 2 * k), vec2(b1.x + bw * clamp(prog, 0, 1), b1.y + bh + 5 * k), COL.run, 1 * k) end
 
+    -- angle bar (fills at 90 degrees)
+    local a = editing and 35 or drift.angle
+    local y = o.y + 90 * k
+    D.rectF(vec2(x1, y), vec2(x2, y + 6 * k), rgbm(1, 1, 1, 0.15), 3 * k)
+    local f = clamp(a / 90, 0, 1)
+    if f > 0.005 then D.rectF(vec2(x1, y), vec2(x1 + (x2 - x1) * f, y + 6 * k), th.accent, 3 * k) end
+
+  end
   -- banked total (this session) and best chain
   ui.pushDWriteFont(DT_FONT_BOLD)
   local fs = 14 * k
@@ -2808,16 +3097,20 @@ function draw.cutup(o, k, _, editing)
   local score = editing and cu.score < 1 and 24860 or cu.score
   local mult = editing and cu.mult < 2 and 4 or cu.mult
   local live = score >= 1 or editing
-  D.score(o,k,live)
-  local ptsCol = live and th.text or fade(th.text, 0.45)
-  text(fmtInt(score), 46 * k, vec2(cx + 2 * k, o.y + 30 * k), rgbm(0, 0, 0, 0.6), 0.5)
-  text(fmtInt(score), 46 * k, vec2(cx, o.y + 28 * k), ptsCol, 0.5, live and th.glow or nil)
-  local bw, bh = 70 * k, 26 * k
-  local b1 = vec2(cx - bw * 0.5, o.y + 54 * k)
-  D.rectF(b1, vec2(b1.x + bw, b1.y + bh), mult > 1 and th.accent or th.unit, 13 * k)
-  text('×' .. mult, 20 * k, vec2(cx, b1.y + bh * 0.5), rgbm(0.06, 0.05, 0.03, 1), 0.5)
   local left = editing and 0.6 or (mult > 1 and 1 - cu.holdT / DK.CU_COMBO_HOLD or 0)
-  if left > 0.01 then D.rectF(vec2(b1.x, b1.y + bh + 2 * k), vec2(b1.x + bw * clamp(left, 0, 1), b1.y + bh + 5 * k), COL.run, 1 * k) end
+  if th.cluster then
+    D.combo(o,k,live,score,mult,left,nil)
+  else
+    D.score(o,k,live)
+    local ptsCol = live and th.text or fade(th.text, 0.45)
+    text(fmtInt(score), 46 * k, vec2(cx + 2 * k, o.y + 30 * k), rgbm(0, 0, 0, 0.6), 0.5)
+    text(fmtInt(score), 46 * k, vec2(cx, o.y + 28 * k), ptsCol, 0.5, live and th.glow or nil)
+    local bw, bh = 70 * k, 26 * k
+    local b1 = vec2(cx - bw * 0.5, o.y + 54 * k)
+    D.rectF(b1, vec2(b1.x + bw, b1.y + bh), mult > 1 and th.accent or th.unit, 13 * k)
+    text('×' .. mult, 20 * k, vec2(cx, b1.y + bh * 0.5), rgbm(0.06, 0.05, 0.03, 1), 0.5)
+    if left > 0.01 then D.rectF(vec2(b1.x, b1.y + bh + 2 * k), vec2(b1.x + bw * clamp(left, 0, 1), b1.y + bh + 5 * k), COL.run, 1 * k) end
+  end
   local x1, x2 = o.x + 30 * k, o.x + 330 * k
   ui.pushDWriteFont(DT_FONT_BOLD)
   local fs = 14 * k
@@ -3185,6 +3478,11 @@ DK.PS_BOOST_MIN = 30      -- boost line full scale: 30 psi, or the car's peak se
 function DK.isPS() return theme().style == 'prostreet' end
 
 -- picking a theme of another layout style swaps the cluster module positions: each style keeps its own
+function DK.baseLayout(m)
+  local t=theme()
+  return (t.cluster and t.cluster[m.id]) or (DK.isPS() and m.ps) or m
+end
+
 function DK.setTheme(id)
   local old = theme().style or 'classic'
   S.theme = id
@@ -3192,13 +3490,13 @@ function DK.setTheme(id)
   if old == new then return end
   local pre = { classic = 'lc_', prostreet = 'lp_' }
   for _, m in ipairs(MODULES) do
-    if m.ps then
-      local po, pn = pre[old], pre[new]
+    if m.ps or m.id=='boost' then
+      local po, pn = pre[old] or old..'_', pre[new] or new..'_'
       S[po .. 'x_' .. m.id], S[po .. 'y_' .. m.id], S[po .. 's_' .. m.id] = S['x_' .. m.id], S['y_' .. m.id], S['s_' .. m.id]
       if (S[pn .. 'x_' .. m.id] or -9) > -5 then
         S['x_' .. m.id], S['y_' .. m.id], S['s_' .. m.id] = S[pn .. 'x_' .. m.id], S[pn .. 'y_' .. m.id], S[pn .. 's_' .. m.id]
       else
-        local d = new == 'prostreet' and m.ps or m
+        local d = DK.baseLayout(m)
         S['x_' .. m.id], S['y_' .. m.id], S['s_' .. m.id] = d.x, d.y, d.s
       end
     end
@@ -3404,12 +3702,12 @@ local drag = nil   -- { id, mode = 'move'|'size', startMouse, startX, startY, st
 local function moduleH(m)
   if m.id == 'drag' then return dragHeight() end
   if DK.isPS() and DK.PS_SIZE[m.id] then return DK.PS_SIZE[m.id][2] end
-  return m.h
+  return DK.baseLayout(m).h or m.h
 end
 function DK.moduleW(m)
   if m.id == 'board' then return DK.boardWidth(DK.boardView()) end
   if DK.isPS() and DK.PS_SIZE[m.id] then return DK.PS_SIZE[m.id][1] end
-  return m.w
+  return DK.baseLayout(m).w or m.w
 end
 local function moduleShown(m)
   if not S['on_' .. m.id] then return false end
@@ -3425,6 +3723,11 @@ local function moduleRect(m, screen)
   local base = screen.y / 1080
   local k = S['s_' .. m.id] * base
   local o = vec2(S['x_' .. m.id] * screen.x, S['y_' .. m.id] * screen.y)
+  local d=DK.baseLayout(m)
+  if d.dx then
+    -- Preserve horizontal distances across aspect ratios while allowing normalised drag offsets.
+    o.x=o.x+d.dx*(base-screen.x/1920)
+  end
   return o, k, vec2(o.x + DK.moduleW(m) * k, o.y + moduleH(m) * k)
 end
 
@@ -5290,8 +5593,19 @@ local function settingsUI()
 
   end
   if D.page == 1 then
-  D.heading('Finish  /  ' .. theme().name)
+  D.heading('Cockpits  /  ' .. theme().name)
+  local count=0
+  for _,t in ipairs(THEMES) do
+    if t.cluster then
+      if count%3~=0 then ui.sameLine() end
+      count=count+1
+      local active=t.id==theme().id
+      if D.choice((active and '> ' or '')..t.name..'##cockpit',active,t.accent,128) then DK.setTheme(t.id) end
+    end
+  end
+  D.heading('Original finishes')
   for i, t in ipairs(THEMES) do
+    if t.cluster then break end
     if (i - 1) % 3 ~= 0 then ui.sameLine() end
     local label = (t.id == theme().id and '> ' or '') .. t.name .. '##theme_' .. t.id
     if D.choice(label,t.id==theme().id,t.accent,128) then DK.setTheme(t.id) end
@@ -5415,7 +5729,7 @@ local function settingsUI()
   if ui.checkbox('Boost gauge shake + flames near max boost', S.boostFx) then S.boostFx = not S.boostFx end
   if ui.button('Reset layout') then
     for _, m in ipairs(MODULES) do
-      local d = DK.isPS() and m.ps or m
+      local d = DK.baseLayout(m)
       S['x_' .. m.id], S['y_' .. m.id], S['s_' .. m.id] = d.x, d.y, d.s
     end
   end

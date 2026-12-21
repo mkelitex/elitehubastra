@@ -6,6 +6,22 @@ Assetto Corsa online HUD for Custom Shaders Patch. This edition builds on [Elite
 
 The preview uses sample telemetry and substitute fonts. Layout and scale are adjustable in game.
 
+## Five new cockpits
+
+Press **J → Display → Cockpits** to switch instantly. Each cockpit saves its own position and size for the tachometer, boost gauge, speed and shift light. Use **Display → Layout** to move or resize the modules. The rest of the HUD keeps its familiar controls.
+
+![Five Astra cockpit designs with identical sample data](cockpits.png)
+
+| Cockpit | Instruments | Combo progress |
+| --- | --- | --- |
+| Orbit | Twin analog dials with live needles | Ring around the multiplier |
+| Apex | Rising shift ladder and a large gear tile | Slanted segments |
+| Pulse | Vertical RPM and boost towers | Mirrored bars |
+| Arcade | Seven-segment speed digits and a pixel shift arrow | Block meter |
+| Slipstream | Swept gauges flanking a central speed readout | Two expanding wings |
+
+The comparison uses the same simulated readings and substitute fonts for all five designs. The shift cue is shown lit for illustration. In game, it follows the configured shift thresholds and visibility settings. Drift and traffic use the same designs with their own statistics. The new cockpit gauges draw directly in CSP without image downloads.
+
 ## Server setup
 
 Use one HUD script per server. Replace the HUD URL in the existing CSP extra options and keep the server's other settings, including the leaderboard URL. Run on a test server before switching live traffic.
